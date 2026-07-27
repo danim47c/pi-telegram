@@ -1,0 +1,10 @@
+node_modules/
+.pi-subagents/
+.DS_Store
+*.log
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+!.env.example
+telegram.json
