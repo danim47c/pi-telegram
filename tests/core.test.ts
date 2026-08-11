@@ -205,6 +205,30 @@ describe("stable waiting delivery", () => {
     const second = gate.evaluate({ idle: true, pendingMessages: false }, first?.fingerprint);
     expect(second).toBeDefined(); expect(second?.fingerprint).not.toBe(first?.fingerprint);
   });
+  test("suppresses stale delivery during compaction and waits for post-compaction output", () => {
+    const gate = new QuiescenceGate(); gate.agentStart(); gate.assistantMessage("before"); gate.agentSettled();
+    expect(gate.evaluate({ idle: true, pendingMessages: false })?.text).toBe("before");
+
+    gate.compactionBegin();
+    expect(gate.isCompacting).toBe(true);
+    expect(gate.evaluate({ idle: true, pendingMessages: false })).toBeUndefined();
+    gate.assistantMessage("compaction summary");
+    gate.agentSettled();
+    gate.compactionEnd();
+    expect(gate.evaluate({ idle: true, pendingMessages: false })).toBeUndefined();
+
+    gate.assistantMessage("after"); gate.agentSettled();
+    expect(gate.evaluate({ idle: true, pendingMessages: false })?.text).toBe("after");
+  });
+  test("keeps the compaction lock until nested windows finish", () => {
+    const gate = new QuiescenceGate(); gate.agentStart(); gate.assistantMessage("answer"); gate.agentSettled();
+    gate.compactionBegin(); gate.compactionBegin();
+    expect(gate.evaluate({ idle: true, pendingMessages: false })).toBeUndefined();
+    expect(gate.compactionEnd()).toBe(1);
+    expect(gate.evaluate({ idle: true, pendingMessages: false })).toBeUndefined();
+    expect(gate.compactionEnd()).toBe(0);
+    expect(gate.isCompacting).toBe(false);
+  });
 });
 
 describe("background work reconciliation", () => {

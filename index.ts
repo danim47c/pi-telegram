@@ -22,21 +22,28 @@ export default function piTelegram(pi: ExtensionAPI): void {
   let runtime: { service: PiTelegramService; state: RuntimeStateStore; instanceId: string } | undefined;
   const scheduleDelivery = (ctx: ExtensionContext) => {
     const current = ++generation;
+    const isCurrent = () => current === generation && !gate.isCompacting;
+    const sessionId = ctx.sessionManager.getSessionId() ?? undefined;
+    const isQuiescentNow = () => isCurrent() && ctx.isIdle() && !ctx.hasPendingMessages() && !hasActiveBackgroundWork(sessionId);
     setTimeout(async () => {
       try {
-        if (current !== generation || !runtime) return;
+        if (!isCurrent() || !runtime) return;
         const previous = await runtime.state.delivered(runtime.instanceId);
-        const delivery = gate.evaluate({ idle: ctx.isIdle(), pendingMessages: ctx.hasPendingMessages(), externalWork: hasActiveBackgroundWork(ctx.sessionManager.getSessionId() ?? undefined) }, previous);
+        if (!isQuiescentNow()) return;
+        const delivery = gate.evaluate({ idle: true, pendingMessages: false, externalWork: false }, previous);
         const registration = await runtime.service.store.get(runtime.instanceId);
-        if (!delivery || !registration || registration.muted) return;
+        if (!delivery || !registration || registration.muted || !isQuiescentNow()) return;
         const binding = await runtime.service.ensureTopic(runtime.instanceId);
+        if (!isQuiescentNow()) return;
         hub?.register(binding);
         await runtime.service.api.sendRichMarkdownChunks(binding, delivery.text);
-        await runtime.state.markDelivered(runtime.instanceId, delivery.fingerprint);
+        if (isCurrent()) await runtime.state.markDelivered(runtime.instanceId, delivery.fingerprint);
       } catch (error) { console.error("pi-telegram delivery failed:", error instanceof Error ? error.message : String(error)); }
     }, 350);
   };
   pi.on("session_start", async (_event, ctx) => {
+    generation++;
+    gate.reset();
     try {
       const config = await loadConfig();
       if (!config.hubUrl || !config.hubSecret) throw new Error("PI_TELEGRAM_HUB_URL and PI_TELEGRAM_HUB_SECRET are required");
@@ -58,7 +65,9 @@ export default function piTelegram(pi: ExtensionAPI): void {
     } catch (error) { console.error("pi-telegram disabled:", error instanceof Error ? error.message : String(error)); }
   });
   pi.on("agent_start", () => { generation++; gate.agentStart(); }); pi.on("message_end", (event) => { const text = assistantText(event.message); if (text) gate.assistantMessage(text); }); pi.on("agent_end", () => gate.agentEnd()); pi.on("agent_settled", (_event, ctx) => { gate.agentSettled(); scheduleDelivery(ctx); });
-  pi.on("session_shutdown", async (event) => { generation++; hub?.stop(); if (event.reason === "quit" && runtime) try { await runtime.service.markOffline(runtime.instanceId); } catch (error) { console.error("pi-telegram offline update failed:", error instanceof Error ? error.message : String(error)); } hub = undefined; runtime = undefined; });
+  pi.on("session_before_compact", () => { generation++; gate.compactionBegin(); });
+  pi.on("session_compact", () => { generation++; gate.compactionEnd(); });
+  pi.on("session_shutdown", async (event) => { generation++; gate.reset(); hub?.stop(); if (event.reason === "quit" && runtime) try { await runtime.service.markOffline(runtime.instanceId); } catch (error) { console.error("pi-telegram offline update failed:", error instanceof Error ? error.message : String(error)); } hub = undefined; runtime = undefined; });
   pi.events.on("subagent:async-started", (value: unknown) => { const id = (value as { id?: unknown })?.id; if (typeof id === "string") { generation++; gate.subagentStarted(id); } }); pi.events.on("subagent:async-complete", (value: unknown) => { const id = (value as { id?: unknown })?.id; if (typeof id === "string") gate.subagentComplete(id); });
 }
 
